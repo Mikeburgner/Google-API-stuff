@@ -1,0 +1,242 @@
+from __future__ import print_function
+import argparse, sys, requests, json, io, os
+from datetime import date, timedelta, datetime
+from googleapiclient import sample_tools, http
+from oauth2client import client
+import random, time, config
+import csv
+import pandas as pd
+import numpy as np
+
+### Double Click Manager ###
+API_NAME = 'dfareporting'
+API_VERSION = 'v4'
+API_SCOPES = ['https://www.googleapis.com/auth/dfareporting',
+              'https://www.googleapis.com/auth/dfatrafficking',
+              'https://www.googleapis.com/auth/ddmconversions']
+class DcmAPI:
+    #Need token and Clientsecrets file
+    def __init__(self, argv):
+            self.service, self.flags = sample_tools.init(
+                argv, API_NAME, API_VERSION, __doc__, __file__, parents=[],
+                scope=API_SCOPES)
+
+            # Get profile ID
+            request = self.service.userProfiles().list()
+            response = request.execute()
+            self.profile_id = response['items'][0]['profileId']
+    
+    
+    def getEventtagsbyAdvertiser(self):
+        advertiserID = ["xxxx","xxxx"]
+        
+        clickTagList = pd.dataframe()
+        impTagList = []
+        for advertiser in advertiserID:
+        #Gets list of event tags in Advertiser
+            request = self.service.eventTags().list(profileId=self.profile_id, advertiserId=advertiser)
+            response = request.execute()
+            #get IDs from dictionary inside list == response["eventTags"][1]["id"]
+            for list1 in response["eventTags"]:
+                #Calling Key of Nested dictionary within List
+                #print(list1["enabledByDefault"])
+                if list1["enabledByDefault"] == True and list1["type"]=="CLICK_THROUGH_EVENT_TAG":
+                    clickTagList.append([list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                elif list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_IMAGE_EVENT_TAG" or list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_JAVASCRIPT_EVENT_TAG":
+                    impTagList.append([list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+        #print(len(clickTagList))
+        #print(len(impTagList))
+        #print(impTagList)
+        with open('floodlight.csv', 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerows(impTagList)
+        #test = response["eventTags"][1].keys()
+        #print(test)
+        #https://dfareporting.googleapis.com/dfareporting/v3.5/userprofiles/{profileId}/eventTags/{id}
+        #https://dfareporting.googleapis.com/dfareporting/v3.5/userprofiles/{profileId}/eventTags
+        #Need a list of advertiser ids
+    def getEventtagsbyAd(self, activeads):
+        #advertiserID = ['xxxx',xxxx']
+        clickTagList = pd.DataFrame()
+        impTagList = pd.DataFrame()
+        eventTagsforad = pd.DataFrame()
+        #print(len(activeads[0]))
+        for adid in activeads:
+           # print(adid)
+        #Gets list of event tags in Advertiser
+            request = self.service.eventTags().list(profileId=self.profile_id, adId=adid)
+            response = request.execute()
+        
+            for list1 in response["eventTags"]:
+            #Calling Key of Nested dictionary within List
+            #print(list1["enabledByDefault"])
+                if list1["enabledByDefault"] == True:
+                    eventTagsforad.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                elif list1["enabledByDefault"] == True and list1["type"]=="CLICK_THROUGH_EVENT_TAG":
+                    clickTagList.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                elif list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_IMAGE_EVENT_TAG" or list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_JAVASCRIPT_EVENT_TAG":
+                    impTagList.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                else:
+                    next
+        #print(eventTagsforad)
+        #print(impTagList)
+        #print(clickTagList)
+
+        writer2 = pd.ExcelWriter('mult_sheets_2.xlsx')
+        impTagList.columns('adid','floodlight id','floodlight name', 'advertiser id', 'enabled')
+        eventTagsforad.columns('adid','floodlight id','floodlight name', 'advertiser id', 'enabled')
+        eventTagsforad.to_excel(writer2, sheet_name = 'eventTagsEnabled', index = False)
+        impTagList.to_excel(writer2, sheet_name = 'impEventTagsonly', index = False)
+        
+
+        writer2.save()
+        
+    def updateAds(self, adId):
+            
+            start = time.time()
+            # Get all Ads
+            request = self.service.ads().get(profileId=self.profile_id, id=adId)
+            response = request.execute()
+            #print(json.dumps(response, indent=4), '\n')
+
+            try:
+                for ads in response['creativeRotation']['creativeAssignments']:
+                    ads.pop("richMediaExitOverrides", None)
+                    
+                    if ads['clickThroughUrl']['defaultLandingPage'] == True:
+                        pass
+                    else:
+                        newAdUrl = urlParse(ads['clickThroughUrl']['customClickThroughUrl'])
+                        ads['clickThroughUrl']['customClickThroughUrl'] = newAdUrl
+                        ads['clickThroughUrl']['computedClickThroughUrl'] = newAdUrl
+            except:
+                pass
+                    
+            request = self.service.ads().update(profileId=self.profile_id, body=response)
+            response = request.execute()
+
+            end = time.time()
+            print(end-start)
+            return end-start
+
+
+    def getAllAds(self):
+        
+        #request = self.service.ads().list(profileId=self.profile_id)
+        #print(request)
+        #response = request.execute()
+        activeads = []
+        clickTagList = []
+        impTagList = []
+        eventTagsforad = []
+        #print(response.keys())
+        #advertiserID = ['xxxx',xxxx']
+        #print(response["ads"][1].keys())
+        for advertiser in advertiserID:
+        #Gets list of event tags in Advertiser
+            request = self.service.ads().list(profileId=self.profile_id, advertiserId=advertiser)
+            response = request.execute()
+            #print(len(response["ads"]))
+       # print(response["ads"][1001]["advertiserId"])
+            for list1 in response["ads"]:
+                #print(list1["id"])
+                #Calling Key of Nested dictionary within List
+                #print(list1["id"])
+                if list1["active"] == True:
+                    activeads.append(list1["id"])
+                else:
+                    next
+
+            for adid in activeads:
+                    # print(adid)
+                    #Gets list of event tags in Advertiser
+                request = self.service.eventTags().list(profileId=self.profile_id, adId=adid)
+                response = request.execute()
+                #print(response)
+                for list1 in response["eventTags"]:
+                    #print(list1)
+                #Calling Key of Nested dictionary within List
+                #print(list1["enabledByDefault"])
+                    #print(list1)
+                    if list1["enabledByDefault"] == True:
+                        eventTagsforad.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                    elif list1["enabledByDefault"] == True and list1["type"]=="CLICK_THROUGH_EVENT_TAG":
+                        clickTagList.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                    elif list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_IMAGE_EVENT_TAG" or list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_JAVASCRIPT_EVENT_TAG":
+                        impTagList.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                    else:
+                        next
+            print(eventTagsforad)       
+            return [eventTagsforad]
+                     #else:
+            #    next
+        #print(len(activeads))
+            #print(len(activeads))
+        #eventTagsforad = map(self.checkads,activeads)
+        #print(list(eventTagsforad))
+        #return [eventTagsforad,impTagList,clickTagList]
+
+    def checkads(self,activeads):
+            clickTagList = []
+            impTagList = []
+            eventTagsforad = []
+            #print(activeads)
+            for adid in activeads:
+                    # print(adid)
+                    #Gets list of event tags in Advertiser
+                request = self.service.eventTags().list(profileId=self.profile_id, adId=adid)
+                response = request.execute()
+                #print(response)
+                for list1 in response["eventTags"]:
+                    #print(list1)
+                #Calling Key of Nested dictionary within List
+                #print(list1["enabledByDefault"])
+                    #print(list1)
+                    if list1["enabledByDefault"] == True:
+                        eventTagsforad.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                    elif list1["enabledByDefault"] == True and list1["type"]=="CLICK_THROUGH_EVENT_TAG":
+                        clickTagList.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                    elif list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_IMAGE_EVENT_TAG" or list1["enabledByDefault"] == True and list1["type"]=="IMPRESSION_JAVASCRIPT_EVENT_TAG":
+                        impTagList.append([adid,list1["id"],list1["name"],list1["advertiserId"],list1["enabledByDefault"]])
+                    else:
+                        next
+            print(eventTagsforad)       
+            return [eventTagsforad]
+            #print(impTagList)
+            #print(clickTagList)
+    def makefiles(eventTagsforad,impTagList,clickTagList):
+                
+                writer2 = 'EventTagInfo.xlsx'
+                try:
+                    impTagList.columns = ['adid','floodlight id','floodlight name', 'advertiser id', 'enabled']
+                except:
+                    next
+                try:    
+                    eventTagsforad.columns = ['adid','floodlight id','floodlight name', 'advertiser id', 'enabled']
+                except:
+                    next
+                eventTagsforad = pd.DataFrame()
+                impTagList = pd.DataFrame()
+                eventTagsforad.to_excel(writer2, sheet_name = 'eventTagsEnabled', index = False)
+                impTagList.to_excel(writer2, sheet_name = 'impEventTagsonly', index = False)
+                #return(activeads)
+
+    def getAdvertiser(self, advertiserID):
+        #request = self.service.advertisers().list(profileId=self.profile_id)
+        request = self.service.advertisers().get(profileId=self.profile_id, id=advertiserID)
+        response = request.execute()
+        return(response)
+        # for i in response['advertisers']:
+        #     print(i,'\n')
+
+if __name__ == '__main__':
+
+    dcmAPI = DcmAPI(sys.argv)
+    #advertiserID = dcmAPI.getAdvertiser(advertiserID)
+    #dcmAPI.getAdvertiser(advertiserID)
+    
+    activeads = dcmAPI.getAllAds()
+    #dcmAPI.checkads()
+    #dcmAPI.makefiles()
+    #dcmAPI.getEventtagsbyAd(activeads)
+    #dcmAPI.getEventtagsbyAdvertiser()
