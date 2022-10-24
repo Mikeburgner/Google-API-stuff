@@ -1,0 +1,124 @@
+import csv
+from csv import writer
+import sys
+import os.path
+import json
+import pandas as pd
+import numpy as np
+import xlwings as xw
+import re
+import random,time
+import requests
+import google.auth
+from apiclient.discovery import build
+from httplib2 import Http
+from oauth2client import file, client, tools
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+
+
+
+#need token and client secrets
+# If modifying these scopes, delete the file token.json.
+SCOPES = ['https://www.googleapis.com/auth/spreadsheets.readonly']
+# The ID and range of a sample spreadsheet.
+#Sheet_ID = '12345'
+#RANGE_NAME = product + "!A:G"
+#RANGE_NAME2 = product + "!F:G"
+
+creds = None
+    # The file token.json stores the user's access and refresh tokens, and is
+    # created automatically when the authorization flow completes for the first
+    # time.
+if os.path.exists('token.json'):
+    creds = Credentials.from_authorized_user_file('token.json', SCOPES)
+# If there are no (valid) credentials available, let the user log in.
+if not creds or not creds.valid:
+    if creds and creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+    else:
+        flow = InstalledAppFlow.from_client_secrets_file(
+            'credentials.json', SCOPES)
+        creds = flow.run_local_server(port=0)
+    # Save the credentials for the next run
+    with open('token.json', 'w') as token:
+        token.write(creds.to_json())
+
+service = build('sheets', 'v4', credentials=creds)
+sheet = service.spreadsheets()
+def store_sheet_values():
+    """Shows basic usage of the Sheets API.
+    Prints values from a sample spreadsheet.
+    """
+    try:
+        service = build('sheets', 'v4', credentials=creds)
+
+        # Call the Sheets API
+        sheet = service.spreadsheets()
+
+        sheet_id = '12345'
+        range_name1 = "+!A:D"
+
+        _result = sheet.values().get(spreadsheetId=sheet_id,
+                                    range=range_name1).execute()
+        #values = result.get('values', [])
+
+        range_name2 = "+!A:G"
+
+        _result = sheet.values().get(spreadsheetId=sheet_id,
+                                    range=range_name2).execute()
+        #values = result.get('values', [])
+
+        range_name3 = "+!A:G"
+
+        _result = sheet.values().get(spreadsheetId=sheet_id,
+                                    range=range_name3).execute()
+        #need to add values2 to values at matching index
+        #print(values)
+        return (_result,_result,_result)
+
+        if not values:
+            print('No data found.')
+            return
+    except HttpError as err:
+            print(err)
+"""
+        print('Name, Major:')
+        for row in values:
+            # Print columns A and E, which correspond to indices 0 and 4.
+            print('%s, %s' % (row[0], row[2]))
+"""
+
+
+def fromSheetstoDF(product,new3_result,new2_result,new_result):
+    #print(product)
+    if product == "+":
+        header = _result.get('values', [])[0]   # Assumes first line is header!
+        values = _result.get('values', [])[1:]  # Everything else is data.
+    elif product == "+":
+        header = _result.get('values', [])[0]   # Assumes first line is header!
+        values = _result.get('values', [])[1:]  # Everything else is data.
+    else: 
+        header = _result.get('values', [])[0]   # Assumes first line is header!
+        values = _result.get('values', [])[1:]  # Everything else is data.
+
+    all_data = []
+    for col_id, col_name in enumerate(header):
+        column_data = []
+        #print(column_data)
+        for row in values[:]:
+            #print(row[col_id])
+            #if row[col_id] is None:
+             #   column_data.append(None)
+            #else:
+            column_data.append(row[col_id])
+        #print(column_data)
+        ds = pd.Series(data=column_data, name=col_name)
+        all_data.append(ds)
+    df = pd.concat(all_data, axis=1)
+    return df
