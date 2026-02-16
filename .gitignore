@@ -1,0 +1,17 @@
+# Virtual Environment
+.venv/
+venv/
+ENV/
+
+# Secrets & Credentials
+token.pickle
+client_secrets.json
+.env
+
+# Python Caches
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# System Files
+.DS_Store
