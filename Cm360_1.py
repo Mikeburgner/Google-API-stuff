@@ -11,7 +11,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 
 # --- CONFIGURATION ---
-# List of Profiles you want to track. The script will handle the rest.
+# List of Profiles you want to track. The script will handle the rest. - random edit  note
 REPORTS_TO_MANAGE = [
     {'profile_id': '10653607', 'report_name': 'CM360_Intraday_V5_Main'},
     # {'profile_id': '789012', 'report_name': 'CM360_Intraday_V5_ClientB'},
