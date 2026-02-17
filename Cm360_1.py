@@ -11,18 +11,24 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 
 # --- CONFIGURATION ---
+# List of Profiles you want to track. The script will handle the rest.
 REPORTS_TO_MANAGE = [
-    {'profile_id': '123456', 'report_name': 'Intraday_Performance_V5'},
+    {'profile_id': '10653607', 'report_name': 'CM360_Intraday_V5_Main'},
+    # {'profile_id': '789012', 'report_name': 'CM360_Intraday_V5_ClientB'},
 ]
 
 SCOPES = ['https://www.googleapis.com/auth/dfareporting']
 API_NAME = 'dfareporting'
-API_VERSION = 'v5'  # Future-proofed for 2026 sunset
+API_VERSION = 'v5'
 
-class CM360Auth:
-    """Handles OAuth2 and token persistence."""
-    @staticmethod
-    def get_service():
+class CM360Manager:
+    def __init__(self):
+        self.service = self._authenticate()
+        self.mapping_file = 'report_mapping.json'
+        self.mapping = self._load_mapping()
+
+    def _authenticate(self):
+        """Future-proof OAuth2 handshake for API V5."""
         creds = None
         if os.path.exists('token.pickle'):
             with open('token.pickle', 'rb') as token:
@@ -32,82 +38,73 @@ class CM360Auth:
             if creds and creds.expired and creds.refresh_token:
                 creds.refresh(Request())
             else:
-                if not os.path.exists('client_secrets.json'):
-                    raise FileNotFoundError("Missing 'client_secrets.json'. Check your VSCode directory.")
                 flow = InstalledAppFlow.from_client_secrets_file('client_secrets.json', SCOPES)
                 creds = flow.run_local_server(port=0)
             with open('token.pickle', 'wb') as token:
                 pickle.dump(creds, token)
-
         return build(API_NAME, API_VERSION, credentials=creds)
 
-class CM360Reporter:
-    def __init__(self, service):
-        self.service = service
-        self.mapping_file = 'report_mapping.json'
-        self.report_ids = self._load_mapping()
-
     def _load_mapping(self):
+        """Loads the persistent Profile->ReportID dictionary from disk."""
         if os.path.exists(self.mapping_file):
             with open(self.mapping_file, 'r') as f:
                 return json.load(f)
         return {}
 
-    def _save_mapping(self):
+    def _update_mapping(self, profile_id, report_id):
+        """Updates and saves the mapping file so we don't recreate reports."""
+        self.mapping[profile_id] = report_id
         with open(self.mapping_file, 'w') as f:
-            json.dump(self.report_ids, f)
+            json.dump(self.mapping, f, indent=4)
 
-    def create_report_definition(self, profile_id, report_name):
-        """Creates report with 'TODAY' relative date range."""
-        if profile_id in self.report_ids:
-            return self.report_ids[profile_id]
+    # --- STEP 1: THE CREATOR ---
+    def get_or_create_report(self, profile_id, report_name):
+        """Checks if we already know the Report ID; if not, creates it in CM360."""
+        if profile_id in self.mapping:
+            print(f"-> Existing Report ID found for Profile {profile_id}: {self.mapping[profile_id]}")
+            return self.mapping[profile_id]
 
+        print(f"!! No ID found. Creating NEW 'TODAY' report for Profile {profile_id}...")
         report_resource = {
             "name": report_name,
             "type": "STANDARD",
             "criteria": {
-                # CHANGED: Now pulls intra-day data
-                "dateRange": {"relativeDateRange": "TODAY"}, 
+                "dateRange": {"relativeDateRange": "TODAY"},
                 "dimensions": [
-                    {"name": "placement"},
-                    {"name": "placementId"},
-                    {"name": "date"},
-                    {"name": "creative"},
-                    {"name": "creativeSize"},
-                    {"name": "advertiser"},
+                    {"name": "placement"}, {"name": "placementId"}, {"name": "date"},
+                    {"name": "creative"}, {"name": "creativeSize"}, {"name": "advertiser"},
                     {"name": "keyword"}
                 ],
                 "metricNames": ["impressions", "clicks"]
             }
         }
-
-        print(f"Creating V5 'TODAY' report for Profile {profile_id}...")
-        request = self.service.reports().insert(profileId=profile_id, body=report_resource)
-        response = request.execute()
         
-        report_id = response['id']
-        self.report_ids[profile_id] = report_id
-        self._save_mapping()
+        new_report = self.service.reports().insert(profileId=profile_id, body=report_resource).execute()
+        report_id = new_report['id']
+        
+        self._update_mapping(profile_id, report_id)
+        print(f"✓ Report created and saved to mapping: {report_id}")
         return report_id
 
-    def run_and_download(self, profile_id, report_id):
-        """Executes the report and cleans the metadata-heavy CSV."""
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] Triggering Run...")
-        run_file = self.service.reports().run(profileId=profile_id, reportId=report_id).execute()
-        file_id = run_file['id']
+    # --- STEP 2: THE RUNNER ---
+    def execute_and_download(self, profile_id, report_id):
+        """Triggers a run and handles the download/cleanup of the CSV."""
+        print(f"-> Triggering run for {report_id}...")
+        run_request = self.service.reports().run(profileId=profile_id, reportId=report_id).execute()
+        file_id = run_request['id']
 
-        # Poll until the report is ready
+        # Polling for completion
         while True:
-            file_status = self.service.files().get(reportId=report_id, fileId=file_id).execute()
-            status = file_status['status']
-            if status == 'REPORT_AVAILABLE':
+            file = self.service.files().get(reportId=report_id, fileId=file_id).execute()
+            if file['status'] == 'REPORT_AVAILABLE':
                 break
-            elif status == 'FAILED':
-                print("Error: Report generation failed.")
-                return
+            elif file['status'] == 'FAILED':
+                raise Exception("CM360 Report Generation Failed.")
+            print(f"   Status: {file['status']}... waiting 30s")
             time.sleep(30)
 
-        # Stream the download
+        # Download and Clean
+        print(f"✓ File ready. Downloading...")
         request = self.service.files().get_media(reportId=report_id, fileId=file_id)
         fh = io.BytesIO()
         downloader = MediaIoBaseDownload(fh, request)
@@ -116,43 +113,36 @@ class CM360Reporter:
         while not done:
             _, done = downloader.next_chunk()
 
-        # Logic to skip Google's metadata rows
+        # Dynamic Metadata Stripping
         fh.seek(0)
-        raw_text = fh.getvalue().decode('utf-8')
-        lines = raw_text.splitlines()
-        
-        start_line = 0
-        for i, line in enumerate(lines):
-            if "Placement" in line and "Report Name" not in line:
-                start_line = i
-                break
+        lines = fh.getvalue().decode('utf-8').splitlines()
+        start_line = next(i for i, line in enumerate(lines) if "Placement" in line and "Report Name" not in line)
         
         df = pd.read_csv(io.StringIO("\n".join(lines[start_line:])))
         
-        # Save with a timestamp to avoid overwriting previous 4-hour runs
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M")
-        filename = f"CM360_TODAY_{profile_id}_{timestamp}.csv"
+        # Save with timestamp
+        ts = datetime.now().strftime("%Y%m%d_%H%M")
+        filename = f"Data_P{profile_id}_{ts}.csv"
         df.to_csv(filename, index=False)
-        print(f"Done! Saved {len(df)} rows to {filename}")
+        print(f"✓ Saved {len(df)} rows to {filename}")
 
 def main():
-    service = CM360Auth.get_service()
-    reporter = CM360Reporter(service)
-    
-    # 4 Hour Loop
-    interval = 4 * 60 * 60 
+    manager = CM360Manager()
     
     while True:
-        print(f"\n--- Starting 4-Hour Sync: {datetime.now()} ---")
+        print(f"\n--- SYNC START: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ---")
         for entry in REPORTS_TO_MANAGE:
             try:
-                report_id = reporter.create_report_definition(entry['profile_id'], entry['report_name'])
-                reporter.run_and_download(entry['profile_id'], report_id)
+                # 1. ADMIN/SETUP check
+                report_id = manager.get_or_create_report(entry['profile_id'], entry['report_name'])
+                
+                # 2. ROUTINE RUN
+                manager.execute_and_download(entry['profile_id'], report_id)
             except Exception as e:
-                print(f"Error for profile {entry['profile_id']}: {e}")
+                print(f"ERROR: {e}")
 
-        print(f"Sync finished. Next run in 4 hours...")
-        time.sleep(interval)
+        print("\nBatch Complete. Sleeping for 4 hours...")
+        time.sleep(4 * 60 * 60)
 
 if __name__ == '__main__':
     main()
