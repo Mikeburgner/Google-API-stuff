@@ -1,0 +1,133 @@
+/**
+ * Processes Freewheel report with specific grouping and missing ID alerts.
+ */
+function processCognitivReport() {
+  // 1. Find the Email & Link
+  const searchQuery = 'from:INSERT EMAIL subject:"INSERT SUBJECT"';
+  const threads = GmailApp.search(searchQuery, 0, 1);
+  if (threads.length === 0) return Logger.log("No email found.");
+
+  const body = threads[0].getMessages().pop().getPlainBody();
+  const urlMatch = body.match(/https?:\/\/[^\s"'>]+/);
+  if (!urlMatch) return Logger.log("No URL found.");
+  const downloadUrl = urlMatch[0];
+
+  // 2. Fetch and Parse CSV
+  const response = UrlFetchApp.fetch(downloadUrl);
+  const csvData = Utilities.parseCsv(response.getContentText());
+  
+  // 3. Load Mapping from Google Sheet
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const lookupSheet = ss.getSheetByName("Mapping"); 
+  const lookupValues = lookupSheet.getDataRange().getValues();
+  
+  // Map Setup: Key = fw_external_creative_id (Col D / Index 3), Value = congitiv_creative_id (Col B / Index 1)
+  const lookupMap = new Map();
+  lookupValues.forEach(row => {
+    if (row[3]) lookupMap.set(String(row[3]).trim(), String(row[1]).trim());
+  });
+
+  // 4. Transform CSV
+  const headers = csvData[4]; // Headers are on row 5
+  headers.push("Cognitiv Lookup"); 
+  
+  const externalIdIdx = headers.indexOf("Programmatic Creative External ID");
+  const dealIdx = headers.indexOf("External Deal ID");
+  const brandIdx = headers.indexOf("Programmatic Brand Name");
+
+  if (externalIdIdx === -1) {
+    return Logger.log("Error: 'Programmatic Creative External ID' column not found.");
+  }
+
+  const splitData = {}; 
+  const brandCounts = {}; // New object to track counts for visualization
+
+  for (let i = 5; i < csvData.length; i++) {
+    let row = csvData[i];
+    
+    // Safety: Skip rows that are empty or don't have the External ID
+    if (!row || row.length <= externalIdIdx || !row[externalIdIdx]) continue;
+
+    let externalId = String(row[externalIdIdx]).trim();
+    let dealId = String(row[dealIdx]).trim();
+    let brandId = String(row[brandIdx]).trim();
+
+    // 1. Perform VLOOKUP
+    let cognitivId = lookupMap.get(externalId) || "NOT_FOUND";
+    row.push(cognitivId);
+
+    // 2. Handle the P+ Override
+    if (dealId === "PARA-US-CGNT-01") { brandId = "P+"; }
+    let groupName = brandId || "Unknown_Brand";
+
+    // 3. Initialize group ONLY if it doesn't exist yet
+    if (!splitData[groupName]) {
+      splitData[groupName] = {
+        rows: [[...headers]], // Add headers as the first row
+        missingIds: new Set()
+      };
+      brandCounts[groupName] = 0; // Start counter at 0
+      Logger.log(`>>> Created new bucket for: ${groupName}`);
+    }
+
+    // 4. ADD THE ROW ONCE
+    splitData[groupName].rows.push(row);
+    brandCounts[groupName]++; // Increment the count
+
+    // 5. VISUALIZER: Log top 10 rows and current counts
+    if (i <= 15) {
+      Logger.log(`[Row ${i}] Added to ${groupName}. Current ${groupName} count: ${brandCounts[groupName]}`);
+    }
+    
+    // Tracking Missing IDs
+    if (cognitivId === "NOT_FOUND") {
+      splitData[groupName].missingIds.add(externalId);
+    }
+  }
+
+  // Final Summary Log
+  Logger.log("--- FINAL TALLY ---");
+  for (let brand in brandCounts) {
+    Logger.log(`${brand}: ${brandCounts[brand]} data rows (plus header)`)
+  }
+
+  // 5. Generate and Send
+  distributeSplitFiles(splitData);
+}
+
+/**
+ * Sends grouped CSVs and includes alerts for missing IDs in the email body.
+ */
+function distributeSplitFiles(splitData) {
+  for (let brand in splitData) {
+    const group = splitData[brand];
+    
+    // Create CSV content
+    const csvContent = group.rows.map(row => 
+      row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")
+    ).join("\n");
+    
+    const blob = Utilities.newBlob(csvContent, "text/csv", `${brand}_Cognitiv_Report.csv`);
+    
+    // Build Email Body with Alerts
+    let emailBody = `Please find the processed report for ${brand} attached.\n\n`;
+    
+    if (group.missingIds.size > 0) {
+      emailBody += "⚠️ ALERT: The following Programmatic Creative External IDs were NOT found in the mapping sheet:\n";
+      group.missingIds.forEach(id => {
+        emailBody += `- ${id}\n`;
+      });
+      emailBody += "\nPlease update the Google Sheet to resolve these for future reports.";
+    } else {
+      emailBody += "✅ All Creative IDs were successfully mapped.";
+    }
+
+    const recipient = "INSERT EMAIL; 
+
+    GmailApp.sendEmail(recipient, `Cognitiv Report: ${brand}`, emailBody, {
+      attachments: [blob]
+    });
+    
+    Logger.log(`Sent email for: ${brand} (${group.missingIds.size} missing IDs)`);
+  }
+}
